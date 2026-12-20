@@ -1,21 +1,21 @@
 import { Hono } from 'hono';
-import { db } from '../db/index.ts';
 import { recipes, reminders, tasks, shoppingLists, bills, userFavoriteRecipes } from '../db/schema.ts';
-import { desc, eq, and, isNull, gte, or, inArray, getTableColumns, sql } from 'drizzle-orm';
-import type { Variables } from '../index.ts';
-import { requireAuth } from '../auth/index.ts';
+import { desc, eq, and, or, getTableColumns, sql } from 'drizzle-orm';
+import { requireAuth, requireFamilyMember } from '../auth/index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const dashboardRouter = new Hono<{ Variables: Variables }>();
+export const dashboardRouter = new Hono<AppEnv>();
 
 dashboardRouter.use('*', requireAuth);
+// Previously this only checked that the caller was logged in, then trusted the
+// ?familyId query parameter — so any authenticated user could read any family's
+// dashboard. requireFamilyMember resolves and verifies it.
+dashboardRouter.use('*', requireFamilyMember);
 
 dashboardRouter.get('/', async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
-	const familyId = c.req.query('familyId');
-
-	if (!familyId) {
-		return c.json({ error: 'Family ID is required' }, 400);
-	}
+	const familyId = c.get('familyId');
 
 	// Parallelize queries for efficiency
 	const [
@@ -136,7 +136,7 @@ dashboardRouter.get('/', async (c) => {
 
 	const favoriteRecipeIds = new Set(favoriteIdsRaw.map(f => f.recipeId));
 
-	const mapRecipe = (recipe: any) => ({
+	const mapRecipe = <T extends { id: string }>(recipe: T) => ({
 		...recipe,
 		favorite: favoriteRecipeIds.has(recipe.id)
 	});

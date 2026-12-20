@@ -1,25 +1,24 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
 import { families, familyMembers, familyInvites, tasks, recipes, calendarEvents } from '../db/schema.ts';
-import { eq, and, gte, ne, count } from 'drizzle-orm';
+import { eq, and, gte, count } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import {
 	requireAuth,
 	requireFamilyMember,
 	requireFamilyAdmin,
-	grantRelation,
 } from '../auth/index.ts';
-import type { Variables } from '../index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const familiesRouter = new Hono<{ Variables: Variables }>();
+export const familiesRouter = new Hono<AppEnv>();
 
 // Apply auth to all routes
 familiesRouter.use('*', requireAuth);
 
 // Get all families for the current user
 familiesRouter.get('/', async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 
 	const userFamilies = await db.query.familyMembers.findMany({
@@ -43,21 +42,20 @@ const createFamilySchema = z.object({
 });
 
 familiesRouter.post('/', zValidator('json', createFamilySchema), async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const { name } = c.req.valid('json');
 
 	const [family] = await db.insert(families).values({ name }).returning();
 
-	// Add the creator as admin in database
+	// The creator is an admin. This row is now the sole source of truth for
+	// authorisation — there is no separate OpenFGA tuple to keep in sync.
 	await db.insert(familyMembers).values({
 		userId: user.id,
 		familyId: family.id,
 		displayName: user.name,
 		role: 'admin',
 	});
-
-	// Set up OpenFGA permissions - user is admin of family
-	await grantRelation('user', user.id, 'admin', 'family', family.id);
 
 	return c.json({
 		...family,
@@ -69,6 +67,7 @@ familiesRouter.post('/', zValidator('json', createFamilySchema), async (c) => {
 
 // Get a specific family (must be a member)
 familiesRouter.get('/:familyId', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 
 	const family = await db.query.families.findFirst({
@@ -91,6 +90,7 @@ familiesRouter.get('/:familyId', requireFamilyMember, async (c) => {
 
 // Get family members (must be a member)
 familiesRouter.get('/:familyId/members', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 
 	const members = await db.query.familyMembers.findMany({
@@ -127,6 +127,7 @@ familiesRouter.post('/:familyId/invites',
 	requireFamilyAdmin,
 	zValidator('json', createInviteSchema),
 	async (c) => {
+		const db = c.get('db');
 		const familyId = c.get('familyId');
 		const user = c.get('user');
 		const { role, maxUses, expiresInDays } = c.req.valid('json');
@@ -151,6 +152,7 @@ familiesRouter.post('/:familyId/invites',
 
 // Get all invites for a family (admin only)
 familiesRouter.get('/:familyId/invites', requireFamilyAdmin, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 
 	const invites = await db.query.familyInvites.findMany({
@@ -163,15 +165,23 @@ familiesRouter.get('/:familyId/invites', requireFamilyAdmin, async (c) => {
 
 // Delete an invite (admin only)
 familiesRouter.delete('/:familyId/invites/:inviteId', requireFamilyAdmin, async (c) => {
+	const db = c.get('db');
+	const familyId = c.get('familyId');
 	const inviteId = c.req.param('inviteId');
 
-	await db.delete(familyInvites).where(eq(familyInvites.id, inviteId));
+	// Scope the delete to the family whose admin rights were just verified, so
+	// an admin of one family cannot delete another family's invite by id.
+	await db.delete(familyInvites).where(and(
+		eq(familyInvites.id, inviteId),
+		eq(familyInvites.familyId, familyId)
+	));
 
 	return c.json({ success: true });
 });
 
 // Accept an invite (public route that requires auth but not family membership)
 familiesRouter.post('/join/:code', async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const code = c.req.param('code');
 
@@ -209,7 +219,7 @@ familiesRouter.post('/join/:code', async (c) => {
 		return c.json({ error: 'Already a member of this family', familyId: invite.familyId }, 400);
 	}
 
-	// Add user to family
+	// Add user to family with the invited role
 	await db.insert(familyMembers).values({
 		userId: user.id,
 		familyId: invite.familyId,
@@ -221,9 +231,6 @@ familiesRouter.post('/join/:code', async (c) => {
 	await db.update(familyInvites)
 		.set({ uses: invite.uses + 1 })
 		.where(eq(familyInvites.id, invite.id));
-
-	// Set up OpenFGA permissions
-	await grantRelation('user', user.id, invite.role, 'family', invite.familyId);
 
 	return c.json({
 		success: true,
@@ -248,6 +255,7 @@ familiesRouter.patch('/:familyId/members/:userId',
 	requireFamilyAdmin,
 	zValidator('json', updateMemberSchema),
 	async (c) => {
+		const db = c.get('db');
 		const familyId = c.get('familyId');
 		const userId = c.req.param('userId');
 		const data = c.req.valid('json');
@@ -280,12 +288,12 @@ familiesRouter.patch('/:familyId/members/:userId',
 					return c.json({ error: 'Cannot revoke your own admin role as you are the last admin' }, 400);
 				}
 			}
-
-			// Grant new role
-			await grantRelation('user', userId, data.role, 'family', familyId);
 		}
 
-		// Update database
+		// Update database. Because authorisation now reads this row directly, a
+		// role change takes effect on the member's very next request — the old
+		// OpenFGA path only ever granted the new relation and left the previous
+		// one in place, so demotions never actually took hold.
 		await db.update(familyMembers)
 			.set(data)
 			.where(and(eq(familyMembers.userId, userId), eq(familyMembers.familyId, familyId)));
@@ -296,6 +304,7 @@ familiesRouter.patch('/:familyId/members/:userId',
 
 // Remove a member (admin only)
 familiesRouter.delete('/:familyId/members/:userId', requireFamilyAdmin, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 	const userId = c.req.param('userId');
 	const currentUser = c.get('user');
@@ -317,6 +326,7 @@ familiesRouter.delete('/:familyId/members/:userId', requireFamilyAdmin, async (c
 
 // Get a member's profile with their activity (any family member can view)
 familiesRouter.get('/:familyId/members/:userId/profile', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 	const userId = c.req.param('userId');
 

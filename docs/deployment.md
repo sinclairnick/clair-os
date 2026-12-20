@@ -1,255 +1,120 @@
 # ClairOS Deployment Guide
 
-ClairOS is designed for simple home server deployment using Docker Compose. No cloud services required—your family data stays on your own hardware.
+ClairOS runs entirely on Cloudflare: a single Worker serves both the API and the
+built React SPA, with D1 for data and R2 for uploaded images. There are no
+servers or containers to maintain.
+
+| Concern | Service |
+|---|---|
+| API + SPA hosting | Cloudflare Workers (with Static Assets) |
+| Database | D1 (SQLite) |
+| Image storage | R2, served from `static.home.sinclairs.app` |
+| Deploys | `wrangler deploy` (automated on tags) |
 
 ## Prerequisites
 
-- Docker and Docker Compose installed
-- A home server (Raspberry Pi 4+, old laptop, NAS, etc.)
-- Local network access
+- A Cloudflare account
+- `pnpm install` at the repo root
+- `wrangler login` (or a `CLOUDFLARE_API_TOKEN`)
 
-## Quick Start
+## First-time setup
 
-1. **Clone the repository**
+1. **Create the D1 database** and copy the returned id into `wrangler.jsonc`:
+
    ```bash
-   git clone <your-repo-url> clair-os
-   cd clair-os
+   pnpm exec wrangler d1 create clairos
    ```
 
-2. **Create environment file**
+2. **Create the R2 bucket:**
+
    ```bash
-   cp .env.example .env
-   # Edit .env and set a secure DB_PASSWORD
+   pnpm exec wrangler r2 bucket create clairos
    ```
 
-3. **Start the stack**
+   Then attach `static.home.sinclairs.app` to it as a custom domain in the
+   Cloudflare dashboard (R2 → clairos → Settings → Custom Domains). This is what
+   makes existing `recipes.image_url` values resolve — see
+   [the storage note](#image-urls) below.
+
+3. **Set secrets** (never committed; `wrangler.jsonc` holds only non-secret vars):
+
    ```bash
-   docker-compose up -d
+   pnpm exec wrangler secret put BETTER_AUTH_SECRET
+   pnpm exec wrangler secret put GOOGLE_OAUTH_CLIENT_ID
+   pnpm exec wrangler secret put GOOGLE_OAUTH_CLIENT_SECRET
+   pnpm exec wrangler secret put VAPID_PUBLIC_KEY
    ```
 
-4. **Access the app**
+   Generate the auth secret with `openssl rand -base64 32`.
+
+4. **Apply migrations and deploy:**
+
+   ```bash
+   pnpm db:migrate
+   pnpm deploy
    ```
-   http://<server-ip>:3000
-   ```
 
-## Docker Compose Configuration
+## Local development
 
-```yaml
-version: '3.8'
-
-services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: clairos
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: clairos
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clairos"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile.api
-    restart: unless-stopped
-    environment:
-      DATABASE_URL: postgres://clairos:${DB_PASSWORD}@db:5432/clairos
-      PORT: 3001
-    depends_on:
-      db:
-        condition: service_healthy
-    ports:
-      - "3001:3001"
-
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile.app
-    restart: unless-stopped
-    ports:
-      - "3000:80"
-    depends_on:
-      - api
-
-volumes:
-  postgres_data:
-```
-
-## Environment Variables
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `DB_PASSWORD` | PostgreSQL password | `your-secure-password` |
-| `PORT` | API port (internal) | `3001` |
-| `DATABASE_URL` | Full connection string | Auto-generated |
-
-## Database Management
-
-### Running Migrations
+Copy `.dev.vars.example` to `.dev.vars` and fill it in, then:
 
 ```bash
-# Access the API container
-docker-compose exec api sh
-
-# Run migrations
-bun run db:migrate
+pnpm db:migrate:local
 ```
 
-### Backup
+Build the SPA once before starting the Worker — `wrangler dev` fails if
+`app/dist` does not exist, since it serves that directory as static assets:
 
 ```bash
-# Create a backup
-docker-compose exec db pg_dump -U clairos clairos > backup.sql
-
-# Restore from backup
-docker-compose exec -T db psql -U clairos clairos < backup.sql
+pnpm build:app
 ```
 
-### Reset Database
+Run the Worker and the Vite dev server in two terminals:
 
 ```bash
-# ⚠️ This will delete all data!
-docker-compose down -v
-docker-compose up -d
+pnpm dev:api
 ```
-
-## Updating
 
 ```bash
-# Pull latest changes
-git pull
-
-# Rebuild and restart
-docker-compose up -d --build
+pnpm dev:app
 ```
 
-## Network Configuration
+`wrangler dev` serves the API on :8787 with D1 and R2 emulated locally; Vite
+serves the UI on :5173 and proxies `/api` to the Worker. No Docker, no Postgres,
+no local OpenFGA.
 
-### Local Access Only (Default)
+## Database management
 
-By default, the app binds to all interfaces. For local network access:
-
-```yaml
-ports:
-  - "3000:80"  # Accessible from LAN
-```
-
-### Specific Interface
-
-To bind to a specific IP:
-
-```yaml
-ports:
-  - "192.168.1.100:3000:80"
-```
-
-### HTTPS with Reverse Proxy
-
-For HTTPS, use a reverse proxy like Caddy, Traefik, or nginx:
-
-```yaml
-# Example with Caddy
-caddy:
-  image: caddy:alpine
-  ports:
-    - "80:80"
-    - "443:443"
-  volumes:
-    - ./Caddyfile:/etc/caddy/Caddyfile
-    - caddy_data:/data
-```
-
-```
-# Caddyfile
-home.local {
-  reverse_proxy app:80
-}
-
-api.home.local {
-  reverse_proxy api:3001
-}
-```
-
-## Hardware Recommendations
-
-### Minimum (Basic Use)
-- Raspberry Pi 4 (2GB+)
-- Any x86 machine with 2GB RAM
-
-### Recommended (Smooth Experience)
-- Raspberry Pi 4 (4GB) or Pi 5
-- Any machine with 4GB RAM
-- SSD for database storage
-
-### Storage
-- ~500MB for Docker images
-- Database grows with usage (typically < 100MB)
-
-## Troubleshooting
-
-### Container Won't Start
+Migrations are generated by Drizzle from `api/src/db/schema.ts` and applied with
+wrangler:
 
 ```bash
-# Check logs
-docker-compose logs api
-docker-compose logs db
-
-# Restart individual service
-docker-compose restart api
+pnpm db:generate
 ```
-
-### Database Connection Issues
 
 ```bash
-# Verify database is healthy
-docker-compose ps
-
-# Check database logs
-docker-compose logs db
+pnpm db:migrate
 ```
 
-### Frontend Not Loading
+### Backups
+
+D1 keeps point-in-time restore automatically. For an explicit snapshot:
 
 ```bash
-# Check if build succeeded
-docker-compose logs app
-
-# Rebuild frontend
-docker-compose up -d --build app
+pnpm exec wrangler d1 export clairos --remote --output=clairos-backup.sql
 ```
 
-### Clear Everything and Start Fresh
+## Image URLs
 
-```bash
-docker-compose down -v
-docker system prune -a
-docker-compose up -d --build
-```
+Uploads are stored at the root of the R2 bucket under `<timestamp>-<filename>`,
+and `R2_PUBLIC_URL` points at `https://static.home.sinclairs.app` — a custom
+domain on that bucket, so the URL path is the object key.
 
-## Push Notifications (Optional)
+The Worker is deliberately not in this path; R2 serves images directly. Changing
+`R2_PUBLIC_URL` or the key scheme invalidates every `recipes.image_url` already
+stored, so treat them as fixed unless you also migrate those rows.
 
-For push notifications to work, you'll need:
+## Migrating from the old Postgres/Docker deployment
 
-1. HTTPS (required by browsers for service workers)
-2. VAPID keys configured
-3. Service worker registration
-
-This is optional for home server deployments where users are on the same network.
-
-## Accessing from Outside Home
-
-For remote access, consider:
-
-1. **VPN**: Most secure, recommended (WireGuard, Tailscale)
-2. **Cloudflare Tunnel**: Free, no port forwarding needed
-3. **Port Forwarding**: Not recommended without HTTPS
-
----
-
-*ClairOS is designed for home use. For production deployments serving many families, additional infrastructure (load balancing, Redis, etc.) would be needed.*
+See [`docs/migration-to-cloudflare.md`](./migration-to-cloudflare.md) for the
+one-time data migration runbook.

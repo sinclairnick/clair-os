@@ -6,3 +6,11 @@ node_modules
 */dist
 tsconfig.tsbuildinfo
 app/dev-dist
+
+# Cloudflare
+.dev.vars
+.wrangler
+worker-configuration.d.ts
+
+# Data migration output — contains a full copy of production data
+migration-out/

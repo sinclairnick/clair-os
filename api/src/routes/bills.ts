@@ -1,25 +1,24 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
 import { bills, reminders, reminderAssignees, familyMembers } from '../db/schema.ts';
-import { eq, and, gte, lte, desc, asc } from 'drizzle-orm';
+import { eq, asc } from 'drizzle-orm';
 import {
+	requireFamilyAccess,
 	requireAuth,
 	requireFamilyMember,
 	requirePermission,
-	setupResourcePermissions,
-	grantRelation,
 } from '../auth/index.ts';
-import type { Variables } from '../index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const billsRouter = new Hono<{ Variables: Variables }>();
+export const billsRouter = new Hono<AppEnv>();
 
 // Apply auth to all routes
 billsRouter.use('*', requireAuth);
 
 // List bills for family
 billsRouter.get('/', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 	const status = c.req.query('status'); // 'upcoming' | 'paid' | 'overdue'
 	const frequency = c.req.query('frequency'); // 'once' | 'weekly' | 'monthly' | etc.
@@ -70,8 +69,14 @@ const createBillSchema = z.object({
 });
 
 billsRouter.post('/', zValidator('json', createBillSchema), async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const data = c.req.valid('json');
+
+	// Creation used to be unchecked — any authenticated user could create a bill
+	// inside any family by passing its id.
+	const denied = await requireFamilyAccess(c, data.familyId);
+	if (denied) return denied;
 
 	let reminderId: string | undefined;
 
@@ -95,9 +100,6 @@ billsRouter.post('/', zValidator('json', createBillSchema), async (c) => {
 
 			reminderId = reminder.id;
 
-			// Set up permissions for the reminder
-			await setupResourcePermissions('reminder', reminder.id, data.familyId, user.id);
-
 			// Add assignees to the reminder
 			let assigneeIds = data.reminderAssigneeIds;
 			if (!assigneeIds || assigneeIds.length === 0) {
@@ -114,10 +116,6 @@ billsRouter.post('/', zValidator('json', createBillSchema), async (c) => {
 						userId,
 					}))
 				);
-
-				for (const userId of assigneeIds) {
-					await grantRelation('user', userId, 'assignee', 'reminder', reminder.id);
-				}
 			}
 		}
 	}
@@ -144,9 +142,6 @@ billsRouter.post('/', zValidator('json', createBillSchema), async (c) => {
 			.where(eq(reminders.id, reminderId));
 	}
 
-	// Set up OpenFGA permissions
-	await setupResourcePermissions('bill', bill.id, data.familyId, user.id);
-
 	// Fetch complete bill with relations
 	const completeBill = await db.query.bills.findFirst({
 		where: eq(bills.id, bill.id),
@@ -172,6 +167,7 @@ billsRouter.post('/', zValidator('json', createBillSchema), async (c) => {
 billsRouter.get('/:id',
 	requirePermission('can_view', 'bill', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const billId = c.req.param('id');
 
 		const bill = await db.query.bills.findFirst({
@@ -215,6 +211,7 @@ billsRouter.patch('/:id',
 	requirePermission('can_edit', 'bill', (c) => c.req.param('id')),
 	zValidator('json', updateBillSchema),
 	async (c) => {
+		const db = c.get('db');
 		const billId = c.req.param('id');
 		const data = c.req.valid('json');
 
@@ -227,7 +224,7 @@ billsRouter.patch('/:id',
 		}
 
 		// Build update object
-		const updateData: Record<string, any> = {
+		const updateData: Record<string, unknown> = {
 			updatedAt: new Date(),
 		};
 		if (data.name !== undefined) updateData.name = data.name;
@@ -286,6 +283,7 @@ billsRouter.patch('/:id',
 billsRouter.post('/:id/pay',
 	requirePermission('can_pay', 'bill', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const billId = c.req.param('id');
 		const user = c.get('user');
 
@@ -298,15 +296,14 @@ billsRouter.post('/:id/pay',
 		}
 
 		// Update bill status
-		const [updated] = await db.update(bills)
+		await db.update(bills)
 			.set({
 				status: 'paid',
 				paidAt: new Date(),
 				paidById: user.id,
 				updatedAt: new Date(),
 			})
-			.where(eq(bills.id, billId))
-			.returning();
+			.where(eq(bills.id, billId));
 
 		// Dismiss the associated reminder if it exists
 		if (existing.reminderId) {
@@ -373,13 +370,7 @@ billsRouter.post('/:id/pay',
 							);
 						}
 					}
-
-					// Set up permissions
-					await setupResourcePermissions('reminder', nextReminder.id, existing.familyId, existing.createdById!);
 				}
-
-				// Set up permissions for the new bill
-				await setupResourcePermissions('bill', nextBill.id, existing.familyId, existing.createdById!);
 			}
 		}
 
@@ -401,6 +392,7 @@ billsRouter.post('/:id/pay',
 billsRouter.post('/:id/unpay',
 	requirePermission('can_pay', 'bill', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const billId = c.req.param('id');
 
 		const existing = await db.query.bills.findFirst({
@@ -436,6 +428,7 @@ billsRouter.post('/:id/unpay',
 billsRouter.delete('/:id',
 	requirePermission('can_delete', 'bill', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const billId = c.req.param('id');
 
 		const existing = await db.query.bills.findFirst({

@@ -1,43 +1,49 @@
 import {
-	pgTable,
+	sqliteTable,
 	text,
-	timestamp,
-	boolean,
 	integer,
-	doublePrecision,
-	jsonb,
+	real,
 	primaryKey,
-	index,
-	uuid
-} from 'drizzle-orm/pg-core';
+	index
+} from 'drizzle-orm/sqlite-core';
 import { relations } from 'drizzle-orm';
+
+// Column helpers shared across tables.
+//
+// Timestamps are stored as integer epoch milliseconds. `timestamp_ms` mode hands
+// them back as Date objects, so API responses still JSON-serialise to the same
+// ISO strings the frontend has always received.
+const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' });
+const bool = (name: string) => integer(name, { mode: 'boolean' });
+const now = () => new Date();
+const uuid = () => crypto.randomUUID();
 
 // ─────────────────────────────────────────────────────────────
 // Users (BetterAuth manages these, but we define the schema)
 // ─────────────────────────────────────────────────────────────
 
-export const users = pgTable('users', {
+export const users = sqliteTable('users', {
 	id: text('id').primaryKey(),
 	email: text('email').notNull().unique(),
 	name: text('name').notNull(),
-	emailVerified: boolean('email_verified').notNull().default(false),
+	emailVerified: bool('email_verified').notNull().default(false),
 	image: text('image'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 });
 
-export const sessions = pgTable('sessions', {
+export const sessions = sqliteTable('sessions', {
 	id: text('id').primaryKey(),
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
 	token: text('token').notNull().unique(),
 	expiresAt: timestamp('expires_at').notNull(),
 	ipAddress: text('ip_address'),
 	userAgent: text('user_agent'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 });
 
-export const accounts = pgTable('accounts', {
+export const accounts = sqliteTable('accounts', {
 	id: text('id').primaryKey(),
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
 	accountId: text('account_id').notNull(),
@@ -49,52 +55,52 @@ export const accounts = pgTable('accounts', {
 	scope: text('scope'),
 	idToken: text('id_token'),
 	password: text('password'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 });
 
-export const verifications = pgTable('verifications', {
+export const verifications = sqliteTable('verifications', {
 	id: text('id').primaryKey(),
 	identifier: text('identifier').notNull(),
 	value: text('value').notNull(),
 	expiresAt: timestamp('expires_at').notNull(),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 });
 
 // ─────────────────────────────────────────────────────────────
 // Families (Tenants)
 // ─────────────────────────────────────────────────────────────
 
-export const families = pgTable('families', {
-	id: uuid('id').primaryKey().defaultRandom(),
+export const families = sqliteTable('families', {
+	id: text('id').primaryKey().$defaultFn(uuid),
 	name: text('name').notNull(),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 });
 
-export const familyMembers = pgTable('family_members', {
+export const familyMembers = sqliteTable('family_members', {
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	displayName: text('display_name').notNull(),
 	color: text('color').notNull().default('#d4a574'),
 	role: text('role').notNull().default('member'), // 'admin' | 'member' | 'child'
-	joinedAt: timestamp('joined_at').notNull().defaultNow(),
+	joinedAt: timestamp('joined_at').notNull().$defaultFn(now),
 }, (table) => [
 	primaryKey({ columns: [table.userId, table.familyId] }),
 ]);
 
 // Family invite links
-export const familyInvites = pgTable('family_invites', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const familyInvites = sqliteTable('family_invites', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	code: text('code').notNull().unique(),
 	role: text('role').notNull().default('member'), // role the invitee will receive
 	createdById: text('created_by_id').references(() => users.id),
 	expiresAt: timestamp('expires_at'),
 	maxUses: integer('max_uses'),
 	uses: integer('uses').notNull().default(0),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('family_invites_code_idx').on(table.code),
 	index('family_invites_family_id_idx').on(table.familyId),
@@ -104,9 +110,9 @@ export const familyInvites = pgTable('family_invites', {
 // Recipes
 // ─────────────────────────────────────────────────────────────
 
-export const recipes = pgTable('recipes', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const recipes = sqliteTable('recipes', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	title: text('title').notNull(),
 	description: text('description'),
 	servings: integer('servings').notNull().default(4),
@@ -115,31 +121,31 @@ export const recipes = pgTable('recipes', {
 	cookTimeMinutes: integer('cook_time_minutes'),
 	instructions: text('instructions').notNull().default(''),
 	imageUrl: text('image_url'),
-	isSignature: boolean('is_signature').notNull().default(false),
-	tags: jsonb('tags').notNull().default([]),
+	isSignature: bool('is_signature').notNull().default(false),
+	tags: text('tags', { mode: 'json' }).notNull().$type<string[]>().default([]),
 	createdById: text('created_by_id').references(() => users.id),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('recipes_family_id_idx').on(table.familyId),
 ]);
 
 // Ingredient groups/sections within a recipe (e.g., "For the dough", "For the filling")
-export const ingredientGroups = pgTable('ingredient_groups', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	recipeId: uuid('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
+export const ingredientGroups = sqliteTable('ingredient_groups', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	recipeId: text('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
 	name: text('name').notNull(),
 	sortOrder: integer('sort_order').notNull().default(0),
 }, (table) => [
 	index('ingredient_groups_recipe_id_idx').on(table.recipeId),
 ]);
 
-export const recipeIngredients = pgTable('recipe_ingredients', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	recipeId: uuid('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
-	groupId: uuid('group_id').references(() => ingredientGroups.id, { onDelete: 'set null' }),
+export const recipeIngredients = sqliteTable('recipe_ingredients', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	recipeId: text('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
+	groupId: text('group_id').references(() => ingredientGroups.id, { onDelete: 'set null' }),
 	name: text('name').notNull(),
-	quantity: doublePrecision('quantity').notNull().default(1),
+	quantity: real('quantity').notNull().default(1),
 	unit: text('unit').notNull().default(''),
 	notes: text('notes'),
 	category: text('category'),
@@ -149,10 +155,10 @@ export const recipeIngredients = pgTable('recipe_ingredients', {
 	index('recipe_ingredients_group_id_idx').on(table.groupId),
 ]);
 
-export const userFavoriteRecipes = pgTable('user_favorite_recipes', {
+export const userFavoriteRecipes = sqliteTable('user_favorite_recipes', {
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-	recipeId: uuid('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	recipeId: text('recipe_id').notNull().references(() => recipes.id, { onDelete: 'cascade' }),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	primaryKey({ columns: [table.userId, table.recipeId] }),
 	index('user_favorite_recipes_user_id_idx').on(table.userId),
@@ -162,31 +168,31 @@ export const userFavoriteRecipes = pgTable('user_favorite_recipes', {
 // Shopping Lists
 // ─────────────────────────────────────────────────────────────
 
-export const shoppingLists = pgTable('shopping_lists', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const shoppingLists = sqliteTable('shopping_lists', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	name: text('name').notNull(),
 	status: text('status').notNull().default('active'), // 'active' | 'completed' | 'archived'
-	pinned: boolean('pinned').notNull().default(false),
+	pinned: bool('pinned').notNull().default(false),
 	notes: text('notes'),
 	createdById: text('created_by_id').references(() => users.id),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 	completedAt: timestamp('completed_at'),
 }, (table) => [
 	index('shopping_lists_family_id_idx').on(table.familyId),
 	index('shopping_lists_status_idx').on(table.status),
 ]);
 
-export const shoppingItems = pgTable('shopping_items', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	listId: uuid('list_id').notNull().references(() => shoppingLists.id, { onDelete: 'cascade' }),
+export const shoppingItems = sqliteTable('shopping_items', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	listId: text('list_id').notNull().references(() => shoppingLists.id, { onDelete: 'cascade' }),
 	name: text('name').notNull(),
-	quantity: doublePrecision('quantity').notNull().default(1),
+	quantity: real('quantity').notNull().default(1),
 	unit: text('unit'),
 	category: text('category'),
-	checked: boolean('checked').notNull().default(false),
+	checked: bool('checked').notNull().default(false),
 	addedById: text('added_by_id').references(() => users.id),
-	sourceRecipeId: uuid('source_recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
+	sourceRecipeId: text('source_recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
 	notes: text('notes'),
 	sortOrder: integer('sort_order').notNull().default(0),
 }, (table) => [
@@ -198,9 +204,9 @@ export const shoppingItems = pgTable('shopping_items', {
 // Tasks & Chores
 // ─────────────────────────────────────────────────────────────
 
-export const tasks = pgTable('tasks', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const tasks = sqliteTable('tasks', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	title: text('title').notNull(),
 	description: text('description'),
 	assigneeId: text('assignee_id').references(() => users.id, { onDelete: 'set null' }),
@@ -208,10 +214,10 @@ export const tasks = pgTable('tasks', {
 	priority: text('priority').notNull().default('medium'), // 'low' | 'medium' | 'high'
 	status: text('status').notNull().default('pending'), // 'pending' | 'in_progress' | 'completed'
 	dueDate: timestamp('due_date'),
-	recurrence: jsonb('recurrence'), // RecurrenceRule object
+	recurrence: text('recurrence', { mode: 'json' }).$type<RecurrenceRule>(), // RecurrenceRule object
 	estimatedMinutes: integer('estimated_minutes'),
-	tags: jsonb('tags').notNull().default([]),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	tags: text('tags', { mode: 'json' }).notNull().$type<string[]>().default([]),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 	completedAt: timestamp('completed_at'),
 }, (table) => [
 	index('tasks_family_id_idx').on(table.familyId),
@@ -224,16 +230,16 @@ export const tasks = pgTable('tasks', {
 // Meals
 // ─────────────────────────────────────────────────────────────
 
-export const meals = pgTable('meals', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
-	recipeId: uuid('recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
+export const meals = sqliteTable('meals', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+	recipeId: text('recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
 	title: text('title').notNull(),
 	mealType: text('meal_type').notNull().default('dinner'), // 'breakfast' | 'lunch' | 'dinner' | 'snack'
 	scheduledFor: timestamp('scheduled_for').notNull(),
 	servings: integer('servings').notNull().default(4),
 	notes: text('notes'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('meals_family_id_idx').on(table.familyId),
 	index('meals_scheduled_for_idx').on(table.scheduledFor),
@@ -243,20 +249,20 @@ export const meals = pgTable('meals', {
 // Calendar Events
 // ─────────────────────────────────────────────────────────────
 
-export const calendarEvents = pgTable('calendar_events', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const calendarEvents = sqliteTable('calendar_events', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	title: text('title').notNull(),
 	description: text('description'),
 	startTime: timestamp('start_time').notNull(),
 	endTime: timestamp('end_time').notNull(),
-	allDay: boolean('all_day').notNull().default(false),
-	memberIds: jsonb('member_ids').notNull().default([]),
+	allDay: bool('all_day').notNull().default(false),
+	memberIds: text('member_ids', { mode: 'json' }).notNull().$type<string[]>().default([]),
 	linkedEntityType: text('linked_entity_type'), // 'meal' | 'task' | 'reminder'
-	linkedEntityId: uuid('linked_entity_id'),
+	linkedEntityId: text('linked_entity_id'),
 	color: text('color'),
 	location: text('location'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('calendar_events_family_id_idx').on(table.familyId),
 	index('calendar_events_start_time_idx').on(table.startTime),
@@ -266,25 +272,32 @@ export const calendarEvents = pgTable('calendar_events', {
 // Reminders
 // ─────────────────────────────────────────────────────────────
 
-export const reminders = pgTable('reminders', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export interface RecurrenceRule {
+	frequency: 'daily' | 'weekly' | 'monthly';
+	interval: number;
+	daysOfWeek?: number[];
+	endDate?: string;
+}
+
+export const reminders = sqliteTable('reminders', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	title: text('title').notNull(),
 	description: text('description'),
 	remindAt: timestamp('remind_at').notNull(),
 	// Ownership - 'user' means standalone, others are resource-owned
 	source: text('source').notNull().default('user'), // 'user' | 'recipe' | 'bill' | 'task'
 	sourceEntityType: text('source_entity_type'),
-	sourceEntityId: uuid('source_entity_id'),
+	sourceEntityId: text('source_entity_id'),
 	// Recurrence
-	recurrence: jsonb('recurrence'), // RecurrenceRule object
+	recurrence: text('recurrence', { mode: 'json' }).$type<RecurrenceRule>(), // RecurrenceRule object
 	nextOccurrence: timestamp('next_occurrence'),
 	// Status
-	dismissed: boolean('dismissed').notNull().default(false),
+	dismissed: bool('dismissed').notNull().default(false),
 	notifiedAt: timestamp('notified_at'),
 	// Audit
 	createdById: text('created_by_id').references(() => users.id),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('reminders_family_id_idx').on(table.familyId),
 	index('reminders_remind_at_idx').on(table.remindAt),
@@ -293,8 +306,8 @@ export const reminders = pgTable('reminders', {
 ]);
 
 // Junction table for reminder assignees (who gets notified)
-export const reminderAssignees = pgTable('reminder_assignees', {
-	reminderId: uuid('reminder_id').notNull().references(() => reminders.id, { onDelete: 'cascade' }),
+export const reminderAssignees = sqliteTable('reminder_assignees', {
+	reminderId: text('reminder_id').notNull().references(() => reminders.id, { onDelete: 'cascade' }),
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
 }, (table) => [
 	primaryKey({ columns: [table.reminderId, table.userId] }),
@@ -304,12 +317,12 @@ export const reminderAssignees = pgTable('reminder_assignees', {
 // Bills / Expenses
 // ─────────────────────────────────────────────────────────────
 
-export const bills = pgTable('bills', {
-	id: uuid('id').primaryKey().defaultRandom(),
-	familyId: uuid('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
+export const bills = sqliteTable('bills', {
+	id: text('id').primaryKey().$defaultFn(uuid),
+	familyId: text('family_id').notNull().references(() => families.id, { onDelete: 'cascade' }),
 	name: text('name').notNull(),
 	description: text('description'),
-	amount: doublePrecision('amount').notNull(),
+	amount: real('amount').notNull(),
 	currency: text('currency').notNull().default('NZD'),
 	dueDate: timestamp('due_date').notNull(),
 	frequency: text('frequency').notNull().default('once'), // 'once' | 'weekly' | 'fortnightly' | 'monthly' | 'quarterly' | 'yearly'
@@ -317,11 +330,11 @@ export const bills = pgTable('bills', {
 	status: text('status').notNull().default('upcoming'), // 'upcoming' | 'paid' | 'overdue'
 	paidAt: timestamp('paid_at'),
 	paidById: text('paid_by_id').references(() => users.id),
-	reminderId: uuid('reminder_id').references(() => reminders.id, { onDelete: 'set null' }),
+	reminderId: text('reminder_id').references(() => reminders.id, { onDelete: 'set null' }),
 	reminderDaysBefore: integer('reminder_days_before').notNull().default(3),
 	createdById: text('created_by_id').references(() => users.id),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('bills_family_id_idx').on(table.familyId),
 	index('bills_due_date_idx').on(table.dueDate),
@@ -332,15 +345,15 @@ export const bills = pgTable('bills', {
 // Push Notifications
 // ─────────────────────────────────────────────────────────────
 
-export const pushSubscriptions = pgTable('push_subscriptions', {
-	id: uuid('id').primaryKey().defaultRandom(),
+export const pushSubscriptions = sqliteTable('push_subscriptions', {
+	id: text('id').primaryKey().$defaultFn(uuid),
 	userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
 	endpoint: text('endpoint').notNull().unique(),
 	p256dh: text('p256dh').notNull(),
 	auth: text('auth').notNull(),
 	userAgent: text('user_agent'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
-	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
+	updatedAt: timestamp('updated_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('push_subscriptions_user_id_idx').on(table.userId),
 ]);
@@ -349,15 +362,15 @@ export const pushSubscriptions = pgTable('push_subscriptions', {
 // Entity Links (for cross-referencing)
 // ─────────────────────────────────────────────────────────────
 
-export const entityLinks = pgTable('entity_links', {
-	id: uuid('id').primaryKey().defaultRandom(),
+export const entityLinks = sqliteTable('entity_links', {
+	id: text('id').primaryKey().$defaultFn(uuid),
 	sourceType: text('source_type').notNull(),
-	sourceId: uuid('source_id').notNull(),
+	sourceId: text('source_id').notNull(),
 	targetType: text('target_type').notNull(),
-	targetId: uuid('target_id').notNull(),
+	targetId: text('target_id').notNull(),
 	relationship: text('relationship').notNull(),
-	metadata: jsonb('metadata'),
-	createdAt: timestamp('created_at').notNull().defaultNow(),
+	metadata: text('metadata', { mode: 'json' }),
+	createdAt: timestamp('created_at').notNull().$defaultFn(now),
 }, (table) => [
 	index('entity_links_source_idx').on(table.sourceType, table.sourceId),
 	index('entity_links_target_idx').on(table.targetType, table.targetId),

@@ -1,0 +1,18 @@
+# Local secrets for `wrangler dev`. Copy to `.dev.vars` (gitignored).
+# In production these are set with `wrangler secret put <NAME>`.
+
+# In production this MUST be the same value the Postgres deployment used —
+# session cookies are signed with it, so a new value logs everyone out.
+BETTER_AUTH_SECRET=generate-with-openssl-rand-base64-32
+GOOGLE_OAUTH_CLIENT_ID=
+GOOGLE_OAUTH_CLIENT_SECRET=
+
+# Only handed to the browser as `applicationServerKey`; nothing sends push
+# notifications right now, so there is no VAPID_PRIVATE_KEY here. In production
+# use the same public key as before — subscriptions are bound to their keypair,
+# and the matching private key must be kept safe for when sending returns.
+VAPID_PUBLIC_KEY=
+
+# Overrides for the wrangler.jsonc `vars` while developing locally.
+BETTER_AUTH_URL=http://localhost:5173
+R2_PUBLIC_URL=https://static.home.sinclairs.app

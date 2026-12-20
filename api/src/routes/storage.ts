@@ -1,15 +1,13 @@
 import { Hono } from "hono"
-import { auth } from "../auth.ts"
+import { requireAuth } from "../auth/index.ts"
 import { uploadFile } from "../lib/storage.ts"
+import type { AppEnv } from "../types.ts"
 
-export const storageRouter = new Hono()
+export const storageRouter = new Hono<AppEnv>()
 
-storageRouter.post("/upload", async (c) => {
-    const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    if (!session) {
-        return c.json({ error: "Unauthorized" }, 401)
-    }
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 // matches the old nginx client_max_body_size
 
+storageRouter.post("/upload", requireAuth, async (c) => {
     const body = await c.req.parseBody()
     const file = body["file"]
 
@@ -17,9 +15,12 @@ storageRouter.post("/upload", async (c) => {
         return c.json({ error: "No file uploaded" }, 400)
     }
 
+    if (file.size > MAX_UPLOAD_BYTES) {
+        return c.json({ error: "File too large" }, 413)
+    }
+
     try {
-        const buffer = Buffer.from(await file.arrayBuffer())
-        const url = await uploadFile(buffer, file.name, file.type)
+        const url = await uploadFile(c.env, file)
         return c.json({ url })
     } catch (error) {
         console.error("Upload error:", error)

@@ -1,3 +1,2 @@
-export { auth } from '../auth.ts';
-export * from './openfga.ts';
 export * from './middleware.ts';
+export * from './policy.ts';

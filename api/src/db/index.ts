@@ -1,12 +1,14 @@
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/d1';
 import * as schema from './schema.ts';
+import type { Env } from '../config.ts';
 
-const connectionString = process.env.DATABASE_URL || 'postgres://clairos:clairos_dev@localhost:5432/clairos';
+/**
+ * D1 bindings are per-request, so there is no module-scope `db` singleton.
+ * The root middleware in index.ts builds one per request and puts it on the
+ * Hono context; handlers read it with `c.get('db')`.
+ */
+export function createDb(env: Env) {
+	return drizzle(env.DB, { schema });
+}
 
-// For query purposes
-const queryClient = postgres(connectionString);
-export const db = drizzle(queryClient, { schema });
-
-// For migrations (uses a single connection)
-export const migrationClient = postgres(connectionString, { max: 1 });
+export type Db = ReturnType<typeof createDb>;

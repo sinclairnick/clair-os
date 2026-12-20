@@ -73,8 +73,9 @@ export default defineConfig({
 	},
 	server: {
 		proxy: {
+			// `wrangler dev` serves the Worker (API, D1 and R2 emulated locally).
 			"/api": {
-				target: process.env.VITE_PROXY_TARGET || "http://api:3001",
+				target: process.env.VITE_PROXY_TARGET || "http://localhost:8787",
 				changeOrigin: true,
 			},
 		},

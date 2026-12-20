@@ -1,1 +1,0 @@
-ALTER TABLE "shopping_lists" ADD COLUMN "notes" text;

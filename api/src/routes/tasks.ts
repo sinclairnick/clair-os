@@ -1,26 +1,24 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
 import { tasks } from '../db/schema.ts';
 import { eq } from 'drizzle-orm';
 import {
+  requireFamilyAccess,
   requireAuth,
   requireFamilyMember,
   requirePermission,
-  setupResourcePermissions,
-  grantRelation,
-  type AuthUser
 } from '../auth/index.ts';
-import type { Variables } from '../index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const tasksRouter = new Hono<{ Variables: Variables }>();
+export const tasksRouter = new Hono<AppEnv>();
 
 // Apply auth to all routes
 tasksRouter.use('*', requireAuth);
 
 // Get all tasks for a family
 tasksRouter.get('/', requireFamilyMember, async (c) => {
+  const db = c.get('db');
   const familyId = c.get('familyId');
   const status = c.req.query('status');
 
@@ -38,7 +36,7 @@ tasksRouter.get('/', requireFamilyMember, async (c) => {
   });
 
   // Filter by status if provided
-  const filteredTasks = status 
+  const filteredTasks = status
     ? familyTasks.filter(t => t.status === status)
     : familyTasks;
 
@@ -65,22 +63,20 @@ const createTaskSchema = z.object({
 });
 
 tasksRouter.post('/', zValidator('json', createTaskSchema), async (c) => {
+  const db = c.get('db');
   const user = c.get('user');
   const data = c.req.valid('json');
+
+  // Creation used to be unchecked — any authenticated user could create a task
+  // inside any family by passing its id.
+  const denied = await requireFamilyAccess(c, data.familyId);
+  if (denied) return denied;
 
   const [task] = await db.insert(tasks).values({
     ...data,
     dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
     createdById: user.id,
   }).returning();
-
-  // Set up OpenFGA permissions
-  await setupResourcePermissions('task', task.id, data.familyId, user.id);
-
-  // If there's an assignee, add assignee relation
-  if (data.assigneeId) {
-    await grantRelation('user', data.assigneeId, 'assignee', 'task', task.id);
-  }
 
   return c.json(task, 201);
 });
@@ -89,6 +85,7 @@ tasksRouter.post('/', zValidator('json', createTaskSchema), async (c) => {
 tasksRouter.get('/:id',
   requirePermission('can_view', 'task', (c) => c.req.param('id')),
   async (c) => {
+    const db = c.get('db');
     const taskId = c.req.param('id');
 
     const task = await db.query.tasks.findFirst({
@@ -114,16 +111,9 @@ tasksRouter.patch('/:id',
   requirePermission('can_edit', 'task', (c) => c.req.param('id')),
   zValidator('json', updateTaskSchema),
   async (c) => {
+    const db = c.get('db');
     const taskId = c.req.param('id');
     const data = c.req.valid('json');
-
-    // If assignee is changing, update the OpenFGA relation
-    if (data.assigneeId !== undefined) {
-      // Grant new assignee relation
-      if (data.assigneeId) {
-        await grantRelation('user', data.assigneeId, 'assignee', 'task', taskId);
-      }
-    }
 
     const [updatedTask] = await db.update(tasks)
       .set({
@@ -141,6 +131,7 @@ tasksRouter.patch('/:id',
 tasksRouter.post('/:id/complete',
   requirePermission('can_complete', 'task', (c) => c.req.param('id')),
   async (c) => {
+    const db = c.get('db');
     const taskId = c.req.param('id');
 
     const [task] = await db.update(tasks)
@@ -156,6 +147,7 @@ tasksRouter.post('/:id/complete',
 tasksRouter.post('/:id/reopen',
   requirePermission('can_edit', 'task', (c) => c.req.param('id')),
   async (c) => {
+    const db = c.get('db');
     const taskId = c.req.param('id');
 
     const [task] = await db.update(tasks)
@@ -171,6 +163,7 @@ tasksRouter.post('/:id/reopen',
 tasksRouter.delete('/:id',
   requirePermission('can_delete', 'task', (c) => c.req.param('id')),
   async (c) => {
+    const db = c.get('db');
     const taskId = c.req.param('id');
 
     await db.delete(tasks).where(eq(tasks.id, taskId));

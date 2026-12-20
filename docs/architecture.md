@@ -23,36 +23,42 @@ ClairOS is a "Family Operating System" designed to help households manage shoppi
 
 | Layer | Technology | Purpose |
 |-------|------------|---------|
-| **Runtime** | Bun | Fast, modern JavaScript/TypeScript runtime |
+| **Runtime** | Cloudflare Workers | Serverless edge runtime |
 | **Frontend** | Vite + React 19 | Fast dev experience, modern React features |
 | **UI Components** | Shadcn UI (via base-ui) | Accessible, customizable components |
 | **Styling** | Tailwind CSS 4 | Utility-first styling with design tokens |
 | **Routing** | React Router 7 | Client-side navigation |
 | **State/Fetching** | TanStack Query | Server state management with caching |
 | **Backend** | Hono | Lightweight, fast HTTP framework |
-| **Database** | PostgreSQL 16 | Reliable relational data storage |
+| **Database** | Cloudflare D1 (SQLite) | Relational data storage |
 | **ORM** | Drizzle | Type-safe database access |
+| **File storage** | Cloudflare R2 | Recipe images |
+| **Auth** | BetterAuth | Sessions, passwords, Google OAuth |
+| **Authorisation** | App-level policy | Family roles in `family_members` (`api/src/auth/policy.ts`) |
 | **Validation** | Zod | Runtime type validation for API |
-| **Deployment** | Docker Compose | Simple container orchestration |
+| **Deployment** | `wrangler deploy` | One Worker serves the API and the SPA |
 
 ## Project Structure
 
 ```
 clair-os/
-├── package.json              # Bun workspace root
-├── docker-compose.yml        # Deployment configuration
+├── package.json              # pnpm workspace root
+├── wrangler.jsonc            # Worker config: D1/R2 bindings, static assets
 ├── packages/
 │   └── shared/               # Shared types & utilities
-├── api/                      # Hono backend server
+├── api/                      # Hono backend, deployed as the Worker
 │   └── src/
-│       ├── db/               # Drizzle schema & migrations
+│       ├── db/               # Drizzle schema & D1 migrations
 │       ├── routes/           # API endpoints
-│       └── middleware/       # Auth, logging, etc.
-├── app/                      # Vite + React frontend
+│       ├── auth/             # Session middleware + authorisation policy
+│       └── lib/              # R2 storage helpers
+├── app/                      # Vite + React frontend (built to app/dist)
 │   └── src/
 │       ├── routes/           # Page components
 │       ├── components/       # UI components
 │       └── lib/              # Utilities & API client
+├── scripts/
+│   └── pg-to-d1/             # One-time Postgres → D1 data migration
 └── docs/                     # Documentation
 ```
 
@@ -110,17 +116,16 @@ ClairOS is a Progressive Web App, providing:
 
 ## Deployment
 
-Designed for home server deployment via Docker Compose:
+Deployed to Cloudflare as a single Worker that serves both the API and the built
+SPA from one origin:
 
 ```bash
-# Start the stack
-docker-compose up -d
-
-# Access the app
-http://localhost:3000
+pnpm deploy
 ```
 
-No cloud dependencies—your family's data stays on your own hardware.
+See [Deployment](./deployment.md) for first-time setup, and
+[Migrating to Cloudflare](./migration-to-cloudflare.md) for the one-time move off
+the old Postgres/Docker stack.
 
 ## Future Considerations
 

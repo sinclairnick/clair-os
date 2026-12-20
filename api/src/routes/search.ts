@@ -1,18 +1,16 @@
 import { Hono } from 'hono';
-import { db } from '../db/index.ts';
 import { recipes, shoppingLists, tasks, reminders, bills } from '../db/schema.ts';
-import { eq, and, ilike, or } from 'drizzle-orm';
-import type { Variables } from '../index.ts';
-import { requireAuth, requireFamilyMember } from '../auth/middleware.ts';
-import { batchCheckPermissions } from '../auth/openfga.ts';
+import { eq, and, like, or } from 'drizzle-orm';
+import { requireAuth, requireFamilyMember } from '../auth/index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const searchRouter = new Hono<{ Variables: Variables }>();
+export const searchRouter = new Hono<AppEnv>();
 
 searchRouter.use('*', requireAuth);
 searchRouter.use('*', requireFamilyMember);
 
 searchRouter.get('/', async (c) => {
-	const user = c.get('user');
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 	const query = c.req.query('q');
 
@@ -26,9 +24,13 @@ searchRouter.get('/', async (c) => {
 		});
 	}
 
+	// SQLite's LIKE is case-insensitive for ASCII, matching what ilike() did here.
 	const searchPattern = `%${query}%`;
 
-	// 1. Search DB for candidates in parallel
+	// Every candidate below is already constrained to the caller's family, and
+	// `can_view` on all of these types is simply family membership — which
+	// requireFamilyMember has established. That is why there is no longer a
+	// per-row authorisation pass here.
 	const [
 		recipeCandidates,
 		shoppingListCandidates,
@@ -39,14 +41,14 @@ searchRouter.get('/', async (c) => {
 		db.query.recipes.findMany({
 			where: and(
 				eq(recipes.familyId, familyId),
-				or(ilike(recipes.title, searchPattern), ilike(recipes.description, searchPattern))
+				or(like(recipes.title, searchPattern), like(recipes.description, searchPattern))
 			),
 			limit: 10,
 		}),
 		db.query.shoppingLists.findMany({
 			where: and(
 				eq(shoppingLists.familyId, familyId),
-				ilike(shoppingLists.name, searchPattern)
+				like(shoppingLists.name, searchPattern)
 			),
 			limit: 10,
 			with: {
@@ -58,55 +60,34 @@ searchRouter.get('/', async (c) => {
 		db.query.tasks.findMany({
 			where: and(
 				eq(tasks.familyId, familyId),
-				or(ilike(tasks.title, searchPattern), ilike(tasks.description, searchPattern))
+				or(like(tasks.title, searchPattern), like(tasks.description, searchPattern))
 			),
 			limit: 10,
 		}),
 		db.query.reminders.findMany({
 			where: and(
 				eq(reminders.familyId, familyId),
-				or(ilike(reminders.title, searchPattern), ilike(reminders.description, searchPattern))
+				or(like(reminders.title, searchPattern), like(reminders.description, searchPattern))
 			),
 			limit: 10,
 		}),
 		db.query.bills.findMany({
 			where: and(
 				eq(bills.familyId, familyId),
-				or(ilike(bills.name, searchPattern), ilike(bills.description, searchPattern))
+				or(like(bills.name, searchPattern), like(bills.description, searchPattern))
 			),
 			limit: 10,
 		}),
 	]);
 
-	// 2. Prepare authz checks
-	const checks: Array<{ permission: any; resourceType: any; resourceId: string }> = [];
-
-	recipeCandidates.forEach(r => checks.push({ permission: 'can_view', resourceType: 'recipe', resourceId: r.id }));
-	shoppingListCandidates.forEach(s => checks.push({ permission: 'can_view', resourceType: 'shopping_list', resourceId: s.id }));
-	taskCandidates.forEach(t => checks.push({ permission: 'can_view', resourceType: 'task', resourceId: t.id }));
-	reminderCandidates.forEach(rem => checks.push({ permission: 'can_view', resourceType: 'reminder', resourceId: rem.id }));
-	billCandidates.forEach(b => checks.push({ permission: 'can_view', resourceType: 'bill', resourceId: b.id }));
-
-	// 3. Run Batch Authz
-	const authResults = await batchCheckPermissions(user.id, checks);
-
-	// 4. Filter results based on authz
-	let authIdx = 0;
-
-	const filteredRecipes = recipeCandidates.filter(() => authResults[authIdx++]);
-	const filteredShoppingLists = shoppingListCandidates.filter(() => authResults[authIdx++]);
-	const filteredTasks = taskCandidates.filter(() => authResults[authIdx++]);
-	const filteredReminders = reminderCandidates.filter(() => authResults[authIdx++]);
-	const filteredBills = billCandidates.filter(() => authResults[authIdx++]);
-
 	return c.json({
-		recipes: filteredRecipes,
-		shoppingLists: filteredShoppingLists.map(s => ({
+		recipes: recipeCandidates,
+		shoppingLists: shoppingListCandidates.map(s => ({
 			...s,
 			itemCount: s.items.length
 		})),
-		tasks: filteredTasks,
-		reminders: filteredReminders,
-		bills: filteredBills,
+		tasks: taskCandidates,
+		reminders: reminderCandidates,
+		bills: billCandidates,
 	});
 });

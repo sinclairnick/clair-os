@@ -1,75 +1,12 @@
 {
   "version": "7",
-  "dialect": "postgresql",
+  "dialect": "sqlite",
   "entries": [
     {
       "idx": 0,
-      "version": "7",
-      "when": 1766741505749,
-      "tag": "0000_fluffy_scrambler",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1766831867567,
-      "tag": "0001_left_gambit",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1766834798669,
-      "tag": "0002_long_the_watchers",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1766836297725,
-      "tag": "0003_futuristic_stephen_strange",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1766842886086,
-      "tag": "0004_add-ingredient-groups",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1767081192431,
-      "tag": "0005_many_freak",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1767086767758,
-      "tag": "0006_wooden_goliath",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1767235874883,
-      "tag": "0007_spicy_hiroim",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1767237443481,
-      "tag": "0008_thick_reptil",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1767238577115,
-      "tag": "0009_narrow_joseph",
+      "version": "6",
+      "when": 1786854787566,
+      "tag": "0000_init",
       "breakpoints": true
     }
   ]

@@ -1,26 +1,24 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
 import { reminders, reminderAssignees, familyMembers } from '../db/schema.ts';
-import { eq, and, gte, lte, desc, asc } from 'drizzle-orm';
+import { eq, asc } from 'drizzle-orm';
 import {
+	requireFamilyAccess,
 	requireAuth,
 	requireFamilyMember,
 	requirePermission,
-	setupResourcePermissions,
-	grantRelation,
-	type AuthUser
 } from '../auth/index.ts';
-import type { Variables } from '../index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const remindersRouter = new Hono<{ Variables: Variables }>();
+export const remindersRouter = new Hono<AppEnv>();
 
 // Apply auth to all routes
 remindersRouter.use('*', requireAuth);
 
 // List reminders for family
 remindersRouter.get('/', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const familyId = c.get('familyId');
 	const source = c.req.query('source'); // 'user' | 'recipe' | 'bill' | 'task'
 	const dismissed = c.req.query('dismissed');
@@ -76,8 +74,14 @@ const createReminderSchema = z.object({
 });
 
 remindersRouter.post('/', zValidator('json', createReminderSchema), async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const data = c.req.valid('json');
+
+	// Creation used to be unchecked — any authenticated user could create a
+	// reminder inside any family by passing its id.
+	const denied = await requireFamilyAccess(c, data.familyId);
+	if (denied) return denied;
 
 	// Create the reminder
 	const [reminder] = await db.insert(reminders).values({
@@ -92,9 +96,6 @@ remindersRouter.post('/', zValidator('json', createReminderSchema), async (c) =>
 		nextOccurrence: data.recurrence ? new Date(data.remindAt) : undefined,
 		createdById: user.id,
 	}).returning();
-
-	// Set up OpenFGA permissions
-	await setupResourcePermissions('reminder', reminder.id, data.familyId, user.id);
 
 	// Add assignees
 	let assigneeIds = data.assigneeIds;
@@ -115,11 +116,6 @@ remindersRouter.post('/', zValidator('json', createReminderSchema), async (c) =>
 				userId,
 			}))
 		);
-
-		// Grant OpenFGA assignee relation for each
-		for (const userId of assigneeIds) {
-			await grantRelation('user', userId, 'assignee', 'reminder', reminder.id);
-		}
 	}
 
 	// Fetch the complete reminder with relations
@@ -142,6 +138,7 @@ remindersRouter.post('/', zValidator('json', createReminderSchema), async (c) =>
 remindersRouter.get('/:id',
 	requirePermission('can_view', 'reminder', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const reminderId = c.req.param('id');
 
 		const reminder = await db.query.reminders.findFirst({
@@ -182,6 +179,7 @@ remindersRouter.patch('/:id',
 	requirePermission('can_edit', 'reminder', (c) => c.req.param('id')),
 	zValidator('json', updateReminderSchema),
 	async (c) => {
+		const db = c.get('db');
 		const reminderId = c.req.param('id');
 		const data = c.req.valid('json');
 
@@ -209,7 +207,7 @@ remindersRouter.patch('/:id',
 		}
 
 		// Update reminder fields
-		const updateData: Record<string, any> = {};
+		const updateData: Record<string, unknown> = {};
 		if (data.title !== undefined) updateData.title = data.title;
 		if (data.description !== undefined) updateData.description = data.description;
 		if (data.remindAt !== undefined) {
@@ -243,10 +241,6 @@ remindersRouter.patch('/:id',
 						userId,
 					}))
 				);
-
-				for (const userId of data.assigneeIds) {
-					await grantRelation('user', userId, 'assignee', 'reminder', reminderId);
-				}
 			}
 		}
 
@@ -271,6 +265,7 @@ remindersRouter.patch('/:id',
 remindersRouter.post('/:id/dismiss',
 	requirePermission('can_dismiss', 'reminder', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const reminderId = c.req.param('id');
 
 		const [updated] = await db.update(reminders)
@@ -286,6 +281,7 @@ remindersRouter.post('/:id/dismiss',
 remindersRouter.post('/:id/undismiss',
 	requirePermission('can_dismiss', 'reminder', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const reminderId = c.req.param('id');
 
 		const [updated] = await db.update(reminders)
@@ -301,6 +297,7 @@ remindersRouter.post('/:id/undismiss',
 remindersRouter.delete('/:id',
 	requirePermission('can_delete', 'reminder', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const reminderId = c.req.param('id');
 
 		// Check if this is a resource-owned reminder

@@ -1,9 +1,12 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "outDir": "./dist",
     "rootDir": "./src",
-    "noEmit": false,
+    // Consumed directly as TypeScript source (see "exports" in package.json)
+    // and bundled by the Worker build, so this package never emits — which is
+    // what lets its own imports carry explicit .ts extensions.
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
   "include": ["src/**/*", "src/**/*.json"]

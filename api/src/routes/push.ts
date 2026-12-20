@@ -1,29 +1,30 @@
 import { Hono } from 'hono';
-import webpush from 'web-push';
-import { db } from '../db/index.ts';
 import { pushSubscriptions } from '../db/schema.ts';
 import { eq, and } from 'drizzle-orm';
-import { Config } from '../config.ts';
 import { requireAuth } from '../auth/index.ts';
+import type { AppEnv } from '../types.ts';
 
-const pushRouter = new Hono<{ Variables: { user: { id: string } } }>();
-
-// Initialize web-push
-webpush.setVapidDetails(
-	Config.VAPID_SUBJECT,
-	Config.VAPID_PUBLIC_KEY,
-	Config.VAPID_PRIVATE_KEY
-);
+/**
+ * Subscription bookkeeping only.
+ *
+ * Sending notifications lived in the Sidequest worker, which does not exist on
+ * Workers; the `web-push` library is Node-only and has been removed with it.
+ * These endpoints are kept so the frontend prompt and service worker keep
+ * working and subscriptions keep accumulating — when notifications return, it
+ * will be as a cron-triggered `scheduled()` handler using a WebCrypto VAPID
+ * implementation, and the subscriptions will already be here.
+ */
+const pushRouter = new Hono<AppEnv>();
 
 // Get VAPID public key
 pushRouter.get('/key', (c) => {
-	return c.json({ publicKey: Config.VAPID_PUBLIC_KEY });
+	return c.json({ publicKey: c.env.VAPID_PUBLIC_KEY ?? '' });
 });
 
 // Subscribe to push notifications
 pushRouter.post('/subscribe', requireAuth, async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
-	if (!user) return c.json({ error: 'Unauthorized' }, 401);
 
 	const subscription = await c.req.json();
 
@@ -58,8 +59,8 @@ pushRouter.post('/subscribe', requireAuth, async (c) => {
 
 // Unsubscribe from push notifications
 pushRouter.post('/unsubscribe', requireAuth, async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
-	if (!user) return c.json({ error: 'Unauthorized' }, 401);
 
 	const { endpoint } = await c.req.json();
 	if (!endpoint) return c.json({ error: 'Endpoint required' }, 400);
@@ -77,39 +78,5 @@ pushRouter.post('/unsubscribe', requireAuth, async (c) => {
 		return c.json({ error: 'Failed to delete subscription' }, 500);
 	}
 });
-
-/**
- * Utility function to send a push notification to a user
- */
-export async function sendPushNotification(userId: string, payload: { title: string; body: string; data?: any }) {
-	const subscriptions = await db.query.pushSubscriptions.findMany({
-		where: eq(pushSubscriptions.userId, userId),
-	});
-
-	const results = await Promise.allSettled(
-		subscriptions.map(async (sub) => {
-			try {
-				await webpush.sendNotification(
-					{
-						endpoint: sub.endpoint,
-						keys: {
-							p256dh: sub.p256dh,
-							auth: sub.auth,
-						},
-					},
-					JSON.stringify(payload)
-				);
-			} catch (error: any) {
-				// If subscription has expired or is invalid, remove it
-				if (error.statusCode === 410 || error.statusCode === 404) {
-					await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
-				}
-				throw error;
-			}
-		})
-	);
-
-	return results;
-}
 
 export { pushRouter };

@@ -1,19 +1,17 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
 import { recipes, recipeIngredients, ingredientGroups, userFavoriteRecipes } from '../db/schema.ts';
-import { eq, and, or, gte, lte, ilike, sql, asc, desc, count, getTableColumns } from 'drizzle-orm';
+import { eq, and, or, gte, lte, like, sql, asc, desc, count, getTableColumns } from 'drizzle-orm';
 import {
+	requireFamilyAccess,
 	requireAuth,
 	requireFamilyMember,
 	requirePermission,
-	setupResourcePermissions,
-	type AuthUser
 } from '../auth/index.ts';
-import type { Variables } from '../index.ts';
+import type { AppEnv } from '../types.ts';
 
-export const recipesRouter = new Hono<{ Variables: Variables }>();
+export const recipesRouter = new Hono<AppEnv>();
 
 // Apply auth to all routes
 recipesRouter.use('*', requireAuth);
@@ -26,7 +24,7 @@ const ingredientSchema = z.object({
 	unit: z.string().default(''),
 	notes: z.string().optional(),
 	category: z.string().optional(),
-	groupId: z.string().uuid().nullable().optional(),
+	groupId: z.string().nullable().optional(),
 });
 
 // Ingredient group schema
@@ -38,6 +36,7 @@ const ingredientGroupSchema = z.object({
 
 // Get all recipes for a family with search, sort, and filters
 recipesRouter.get('/', requireFamilyMember, async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const familyId = c.get('familyId');
 	const {
@@ -82,10 +81,11 @@ recipesRouter.get('/', requireFamilyMember, async (c) => {
 	const filters = [eq(recipes.familyId, familyId)];
 
 	if (search) {
-		const searchLower = search.toLowerCase();
+		// SQLite's LIKE is already case-insensitive for ASCII, which is what the
+		// Postgres ilike() calls here were relying on.
 		const searchFilter = or(
-			ilike(recipes.title, `%${searchLower}%`),
-			ilike(recipes.description, `%${searchLower}%`)
+			like(recipes.title, `%${search}%`),
+			like(recipes.description, `%${search}%`)
 		);
 		if (searchFilter) {
 			filters.push(searchFilter);
@@ -96,7 +96,7 @@ recipesRouter.get('/', requireFamilyMember, async (c) => {
 	if (maxServings) filters.push(lte(recipes.servings, Number(maxServings)));
 
 	if (yieldFilter) {
-		filters.push(ilike(recipes.yield, `%${yieldFilter}%`));
+		filters.push(like(recipes.yield, `%${yieldFilter}%`));
 	}
 
 	if (minTime) {
@@ -161,8 +161,14 @@ const createRecipeSchema = z.object({
 });
 
 recipesRouter.post('/', zValidator('json', createRecipeSchema), async (c) => {
+	const db = c.get('db');
 	const user = c.get('user');
 	const data = c.req.valid('json');
+
+	// Creation used to be unchecked — any authenticated user could create a
+	// recipe inside any family by passing its id.
+	const denied = await requireFamilyAccess(c, data.familyId);
+	if (denied) return denied;
 
 	const { ingredients, ingredientGroups: groups, ...recipeData } = data;
 
@@ -172,25 +178,27 @@ recipesRouter.post('/', zValidator('json', createRecipeSchema), async (c) => {
 		createdById: user.id,
 	}).returning();
 
-	// Create ingredient groups and build ID mapping
+	// Create ingredient groups and build ID mapping.
+	//
+	// IDs are generated here rather than read back from RETURNING: SQLite gives
+	// no guarantee that a multi-row INSERT ... RETURNING yields rows in the
+	// order they were supplied, so pairing returned rows with input by index
+	// would silently mis-link ingredients to their groups.
 	const groupIdMap = new Map<string, string>();
 
 	if (groups.length > 0) {
-		// Use batch insert for better performance and reliability
-		const createdGroups = await db.insert(ingredientGroups).values(
-			groups.map((group, i) => ({
-				recipeId: recipe.id,
-				name: group.name,
-				sortOrder: group.sortOrder ?? i,
-			}))
-		).returning();
+		const groupRows = groups.map((group, i) => ({
+			id: crypto.randomUUID(),
+			recipeId: recipe.id,
+			name: group.name,
+			sortOrder: group.sortOrder ?? i,
+		}));
 
-		// Map original IDs to new DB IDs
-		// Postgres returning() preserves order of values()
-		createdGroups.forEach((createdGroup, i) => {
-			const originalGroup = groups[i];
-			if (originalGroup && originalGroup.id) {
-				groupIdMap.set(originalGroup.id, createdGroup.id);
+		await db.insert(ingredientGroups).values(groupRows);
+
+		groups.forEach((originalGroup, i) => {
+			if (originalGroup.id) {
+				groupIdMap.set(originalGroup.id, groupRows[i].id);
 			}
 		});
 	}
@@ -210,9 +218,6 @@ recipesRouter.post('/', zValidator('json', createRecipeSchema), async (c) => {
 			}))
 		);
 	}
-
-	// Set up OpenFGA permissions
-	await setupResourcePermissions('recipe', recipe.id, data.familyId, user.id);
 
 	// Fetch complete recipe with ingredients and groups
 	const completeRecipe = await db.query.recipes.findFirst({
@@ -234,6 +239,7 @@ recipesRouter.post('/', zValidator('json', createRecipeSchema), async (c) => {
 recipesRouter.get('/:id',
 	requirePermission('can_view', 'recipe', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const user = c.get('user');
 		const recipeId = c.req.param('id');
 
@@ -286,6 +292,7 @@ recipesRouter.patch('/:id',
 	requirePermission('can_edit', 'recipe', (c) => c.req.param('id')),
 	zValidator('json', updateRecipeSchema),
 	async (c) => {
+		const db = c.get('db');
 		const recipeId = c.req.param('id');
 		const data = c.req.valid('json');
 
@@ -331,14 +338,17 @@ recipesRouter.patch('/:id',
 						.where(eq(ingredientGroups.id, groupId));
 					groupIdMap.set(groupId, groupId);
 				} else {
-					// Insert new
-					const [createdGroup] = await db.insert(ingredientGroups).values({
+					// Insert new, with a client-generated id so the mapping does not
+					// depend on RETURNING order (see the create handler above).
+					const newGroupId = crypto.randomUUID();
+					await db.insert(ingredientGroups).values({
+						id: newGroupId,
 						recipeId,
 						name: group.name,
 						sortOrder: group.sortOrder ?? i,
-					}).returning();
+					});
 					if (groupId) {
-						groupIdMap.set(groupId, createdGroup.id);
+						groupIdMap.set(groupId, newGroupId);
 					}
 				}
 			}
@@ -421,6 +431,7 @@ recipesRouter.patch('/:id',
 recipesRouter.delete('/:id',
 	requirePermission('can_delete', 'recipe', (c) => c.req.param('id')),
 	async (c) => {
+		const db = c.get('db');
 		const recipeId = c.req.param('id');
 
 		await db.delete(recipes).where(eq(recipes.id, recipeId));
@@ -430,25 +441,29 @@ recipesRouter.delete('/:id',
 );
 
 // Toggle user favorite
-recipesRouter.post('/:id/favorite', async (c) => {
-	const user = c.get('user');
-	const recipeId = c.req.param('id');
-	const { favorite } = await c.req.json<{ favorite: boolean }>();
+recipesRouter.post('/:id/favorite',
+	requirePermission('can_view', 'recipe', (c) => c.req.param('id')),
+	async (c) => {
+		const db = c.get('db');
+		const user = c.get('user');
+		const recipeId = c.req.param('id');
+		const { favorite } = await c.req.json<{ favorite: boolean }>();
 
-	if (favorite) {
-		await db.insert(userFavoriteRecipes)
-			.values({
-				userId: user.id,
-				recipeId,
-			})
-			.onConflictDoNothing();
-	} else {
-		await db.delete(userFavoriteRecipes)
-			.where(and(
-				eq(userFavoriteRecipes.userId, user.id),
-				eq(userFavoriteRecipes.recipeId, recipeId)
-			));
+		if (favorite) {
+			await db.insert(userFavoriteRecipes)
+				.values({
+					userId: user.id,
+					recipeId,
+				})
+				.onConflictDoNothing();
+		} else {
+			await db.delete(userFavoriteRecipes)
+				.where(and(
+					eq(userFavoriteRecipes.userId, user.id),
+					eq(userFavoriteRecipes.recipeId, recipeId)
+				));
+		}
+
+		return c.json({ success: true });
 	}
-
-	return c.json({ success: true });
-});
+);

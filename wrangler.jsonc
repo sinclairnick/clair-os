@@ -1,0 +1,52 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "clair-os",
+	"main": "api/src/index.ts",
+	"compatibility_date": "2026-08-01",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	// The Worker serves the built SPA and the API from one origin, which is what
+	// keeps the frontend's same-origin `/api` calls and auth cookies working
+	// exactly as they did behind nginx. Images are served directly by R2 on its
+	// own custom domain, so the Worker is not in that path.
+	//
+	// `run_worker_first` is essential: without it the asset server answers first
+	// and `not_found_handling` would return index.html for every /api request.
+	"assets": {
+		"directory": "app/dist",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*"
+		]
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "clairos",
+			"database_id": "5da6e2f4-0a09-47f4-b6d3-ce535240a323",
+			"migrations_dir": "api/src/db/migrations"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "BUCKET",
+			"bucket_name": "clairos"
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "https://home.sinclairs.app",
+		// Custom domain on the R2 bucket; the URL path is the object key. The
+		// data migration rewrites every stored recipes.image_url to this host,
+		// so the two must stay in step.
+		"R2_PUBLIC_URL": "https://static.home.sinclairs.app"
+	},
+	// Secrets (set with `wrangler secret put <NAME>`, never committed):
+	//   BETTER_AUTH_SECRET
+	//   GOOGLE_OAUTH_CLIENT_ID
+	//   GOOGLE_OAUTH_CLIENT_SECRET
+	//   VAPID_PUBLIC_KEY
+	"observability": {
+		"enabled": true
+	}
+}
