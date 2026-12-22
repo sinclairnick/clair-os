@@ -22,11 +22,32 @@ pnpm exec wrangler d1 execute clairos --remote --command 'SELECT id, name FROM f
 node scripts/mcp-key.mjs FAMILY_ID codex add
 ```
 
-Use `read` instead of `add` for a client that only fills carts. Both modes can list
-active lists, read unchecked items, browse or search recipes and read ingredients
-and instructions. Only `add` can add items (up to 30 per request). A retry can
-duplicate items, so reread the list after an uncertain result. Entries have no
-human author. There are no checkout, delete, task, reminder or recipe write tools.
+All modes read active shopping lists, outstanding items and recipes. Choose
+`read` for those tools alone, `add` to add shopping items, `recipes` for recipe
+writes, or `both` for both write grants. Shopping additions accept up to 30
+items. Retrying an addition, creation or duplication may produce duplicates.
+There are no recipe deletion or checkout tools.
+
+To grant an existing account recipe writes, set `allowRecipeWrites` to true on its
+saved object without changing its hash, family or shopping permission. This
+defaults to false. Update the full secret array as below and refresh MCP discovery.
+
+- `create_recipe` takes a title, ordered plain-text steps and ingredients.
+- `duplicate_recipe` takes a source recipe ID and changes including a new title.
+  It copies omitted fields, including the original rich instructions.
+- `update_recipe` requires the current version from `get_recipe`. Review the proposed
+  changes with the user before sending `confirmed: true`. A stale version requires a
+  fresh read and confirmation. Omit unchanged fields. Each supplied array replaces
+  its old contents. Include the complete ingredient list when changing sections.
+  Supplying steps replaces rich instructions, including timers.
+
+Confirmation is enforced by the client. A key holder can submit the confirmation
+flag directly. Configure Codex to prompt for edits in its config file.
+
+```toml
+[mcp_servers.clairos.tools.update_recipe]
+approval_mode = "prompt"
+```
 
 Run the generator in a private terminal. Save the token in a password manager.
 Keep the JSON array of account records separately for future updates. Only the

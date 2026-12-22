@@ -7,6 +7,7 @@ import type { Env } from '../api/src/config.ts';
 
 const write = 'clair_' + 'a'.repeat(43);
 const read = 'clair_' + 'b'.repeat(43);
+const chef = 'clair_' + 'c'.repeat(43);
 let env: Env;
 let dispose: () => Promise<void>;
 
@@ -15,8 +16,8 @@ beforeAll(async () => {
 	dispose = proxy.dispose;
 	env = {
 		DB: proxy.env.DB, BETTER_AUTH_URL: 'https://example.test',
-		MCP_ACCOUNTS: JSON.stringify([write, read].map((key, i) => ({
-			name: 'test' + i, familyId: 'a', allowAdd: i === 0,
+		MCP_ACCOUNTS: JSON.stringify([write, read, chef].map((key, i) => ({
+			name: 'test' + i, familyId: 'a', allowAdd: i === 0, allowRecipeWrites: i === 2 || undefined,
 			sha256: createHash('sha256').update(key).digest('hex'),
 		}))),
 	} as Env;
@@ -85,4 +86,53 @@ test('blocks unauthorized, completed and invalid writes, then adds a batch', asy
 	expect(await call('get_shopping_list', { listId: 'a' }, read)).toMatchObject({
 		items: [{ name: 'Milk', quantity: 1 }, { name: 'Rice' }],
 	});
+});
+
+const recipe = {
+	title: 'Bread', steps: ['Mix', 'Bake'], tags: ['baking'],
+	ingredientGroups: [{ id: 'd', name: 'Dough' }],
+	ingredients: [{ name: 'Flour', groupId: 'd', quantity: 1.5, unit: 'cups' }],
+};
+test('recipe grants are independent and family scoped', async () => {
+	const { result } = await rpc('tools/list', {}, chef);
+	expect(result.tools.map((t: any) => t.name).sort()).toEqual([
+		'create_recipe', 'duplicate_recipe', 'get_recipe', 'get_shopping_list',
+		'get_shopping_lists', 'search_recipes', 'update_recipe',
+	]);
+	for (const key of [read, write]) expect(await call('create_recipe', recipe, key)).toBeNull();
+	expect(await call('create_recipe', { ...recipe, familyId: 'b' }, chef)).toBeNull();
+	const changes = { title: 'Copy' };
+	expect(await call('duplicate_recipe', { recipeId: 'b', changes }, chef)).toBeNull();
+	expect(await call('update_recipe', { recipeId: 'b', changes, version: 0, confirmed: true }, chef)).toBeNull();
+	expect(await env.DB.prepare("SELECT title FROM recipes WHERE id='b'").first('title')).toBe('Hidden');
+});
+test('creates, copies and edits grouped recipes with confirmation and stale edit protection', async () => {
+	const created = await call('create_recipe', recipe, chef);
+	expect(created).toMatchObject({ title: 'Bread' });
+	const get = (recipeId: string) => call('get_recipe', { recipeId }, read);
+	const original = await get(created.id);
+	expect(JSON.parse(original.instructions)[0].children[0].content[0].text).toBe('Mix');
+	expect(original.ingredients[0].groupId).toBe(original.ingredientGroups[0].id);
+	const copy = await call('duplicate_recipe', { recipeId: created.id, changes: { title: 'Rolls' } }, chef);
+	const clone = await get(copy.id);
+	expect(clone).toMatchObject({ title: 'Rolls', tags: ['baking'], instructions: original.instructions });
+	expect(clone.ingredientGroups[0].id).not.toBe(original.ingredientGroups[0].id);
+	expect(clone.ingredients[0].groupId).toBe(clone.ingredientGroups[0].id);
+	const patch = { recipeId: copy.id, version: clone.version, changes: { servings: 5 } };
+	expect(await call('update_recipe', patch, chef)).toBeNull();
+	const saved = await call('update_recipe', { ...patch, confirmed: true }, chef);
+	expect(saved.version).toBeGreaterThan(clone.version);
+	expect(await call('update_recipe', { ...patch, confirmed: true, changes: { ingredients: [] } }, chef)).toBeNull();
+	const after = await get(copy.id);
+	expect(after).toMatchObject({ servings: 5, instructions: original.instructions, ingredients: clone.ingredients });
+	const edit = { recipeId: copy.id, version: after.version, confirmed: true };
+	expect(await call('update_recipe', { ...edit, changes: { ingredients: [{ name: 'Salt', groupId: 'other' }] } }, chef)).toBeNull();
+	expect(await get(copy.id)).toEqual(after);
+	expect(await call('update_recipe', { ...edit, changes: {
+		ingredients: [{ ...clone.ingredients[0], quantity: 2 }], steps: ['Stir'],
+	} }, chef)).toBeTruthy();
+	const edited = await get(copy.id);
+	expect(edited.ingredients[0]).toMatchObject({ quantity: 2, groupId: edited.ingredientGroups[0].id });
+	expect(JSON.parse(edited.instructions)[0].children[0].content[0].text).toBe('Stir');
+	expect(await get(created.id)).toEqual(original);
 });

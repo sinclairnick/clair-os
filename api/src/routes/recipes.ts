@@ -299,7 +299,8 @@ recipesRouter.patch('/:id',
 		const { ingredients, ingredientGroups: groups, ...recipeData } = data;
 
 		// Update recipe metadata
-		if (Object.keys(recipeData).length > 0) {
+		// Ingredient-only saves must also invalidate outstanding MCP edits.
+		if (ingredients || groups || Object.keys(recipeData).length > 0) {
 			await db.update(recipes)
 				.set({ ...recipeData, updatedAt: new Date() })
 				.where(eq(recipes.id, recipeId));
